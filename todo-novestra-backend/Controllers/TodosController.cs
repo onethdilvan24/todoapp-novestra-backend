@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using System.Collections.Concurrent;
+using Microsoft.EntityFrameworkCore;
+using todo_novestra_backend.Data;
 using todo_novestra_backend.Models;
 
 namespace todo_novestra_backend.Controllers;
@@ -8,56 +9,58 @@ namespace todo_novestra_backend.Controllers;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class TodosController : ControllerBase
+public class TodosController(AppDbContext db) : ControllerBase
 {
-    // In-memory store keyed by Auth0 user ID (sub claim).
-    // Replace with a real database (e.g. EF Core + PostgreSQL) in production.
-    private static readonly ConcurrentDictionary<string, List<TodoItem>> _store = new();
-
     private string UserId => User.FindFirst("sub")?.Value
         ?? throw new InvalidOperationException("sub claim not found in token");
 
-    private List<TodoItem> UserTodos => _store.GetOrAdd(UserId, _ => []);
-
     // GET /api/todos
     [HttpGet]
-    public IActionResult GetAll()
+    public async Task<IActionResult> GetAll()
     {
-        return Ok(UserTodos.OrderByDescending(t => t.CreatedAt));
+        var todos = await db.Todos
+            .Where(t => t.UserId == UserId)
+            .OrderByDescending(t => t.CreatedAt)
+            .ToListAsync();
+
+        return Ok(todos);
     }
 
     // GET /api/todos/{id}
-    [HttpGet("{id}")]
-    public IActionResult GetById(string id)
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> GetById(Guid id)
     {
-        var todo = UserTodos.FirstOrDefault(t => t.Id == id);
+        var todo = await db.Todos.FirstOrDefaultAsync(t => t.Id == id && t.UserId == UserId);
         if (todo is null) return NotFound();
         return Ok(todo);
     }
 
     // POST /api/todos
     [HttpPost]
-    public IActionResult Create([FromBody] CreateTodoRequest request)
+    public async Task<IActionResult> Create([FromBody] CreateTodoRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Title))
             return BadRequest(new { error = "Title is required." });
 
         var todo = new TodoItem
         {
+            UserId = UserId,
             Title = request.Title.Trim(),
             Description = request.Description?.Trim(),
             Priority = request.Priority,
         };
 
-        UserTodos.Add(todo);
+        db.Todos.Add(todo);
+        await db.SaveChangesAsync();
+
         return CreatedAtAction(nameof(GetById), new { id = todo.Id }, todo);
     }
 
     // PUT /api/todos/{id}
-    [HttpPut("{id}")]
-    public IActionResult Update(string id, [FromBody] UpdateTodoRequest request)
+    [HttpPut("{id:guid}")]
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdateTodoRequest request)
     {
-        var todo = UserTodos.FirstOrDefault(t => t.Id == id);
+        var todo = await db.Todos.FirstOrDefaultAsync(t => t.Id == id && t.UserId == UserId);
         if (todo is null) return NotFound();
 
         if (request.Title is not null) todo.Title = request.Title.Trim();
@@ -65,17 +68,19 @@ public class TodosController : ControllerBase
         if (request.Completed is not null) todo.Completed = request.Completed.Value;
         if (request.Priority is not null) todo.Priority = request.Priority;
 
+        await db.SaveChangesAsync();
         return Ok(todo);
     }
 
     // DELETE /api/todos/{id}
-    [HttpDelete("{id}")]
-    public IActionResult Delete(string id)
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id)
     {
-        var todo = UserTodos.FirstOrDefault(t => t.Id == id);
+        var todo = await db.Todos.FirstOrDefaultAsync(t => t.Id == id && t.UserId == UserId);
         if (todo is null) return NotFound();
 
-        UserTodos.Remove(todo);
+        db.Todos.Remove(todo);
+        await db.SaveChangesAsync();
         return NoContent();
     }
 }
